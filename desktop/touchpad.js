@@ -19,6 +19,71 @@ export function isAvailable() {
     return GLib.file_test(HELPER, GLib.FileTest.EXISTS) && GLib.access('/dev/uinput', 2) === 0;
 }
 
+const MEDIA_KEYS_SCHEMA = 'org.gnome.settings-daemon.plugins.media-keys';
+const KEY_AUDIO_LOWER_VOLUME = 0x1008ff11;
+const KEY_AUDIO_RAISE_VOLUME = 0x1008ff13;
+const VOLUME_STEP_RANGE = [1, 20];
+const VOLUME_STEP_RESTORE_SECONDS = 2;
+
+let _mediaKeys;
+let _savedVolumeStep = null;
+let _restoreStepId = 0;
+
+function _mediaKeySettings() {
+    if (_mediaKeys === undefined) {
+        const schema = Gio.SettingsSchemaSource.get_default().lookup(MEDIA_KEYS_SCHEMA, true);
+        _mediaKeys = schema?.has_key('volume-step') ? new Gio.Settings({settings_schema: schema}) : null;
+    }
+
+    return _mediaKeys;
+}
+
+/**
+ * Whether volume key presses can be replayed here (GNOME with its media keys daemon). Announced to
+ * the phone, which then lets the computer change the volume itself, with GNOME's on-screen slider.
+ *
+ * @returns {boolean} True if the volume keys can be used
+ */
+export function volumeKeysAvailable() {
+    return globalThis.HAVE_GNOME === true && _mediaKeySettings() !== null;
+}
+
+/**
+ * Press the volume up/down key as if it were on a keyboard, so GNOME changes the volume and shows its
+ * volume slider. GNOME's step size is a setting, so it is set to the phone's step for the key press and
+ * put back shortly after the last one.
+ *
+ * @param {object} input - The Components `input` of the mousepad plugin
+ * @param {object} volumeKey - The `volumeKey` object of a `kdeconnect.mousepad.request`: {up, step}
+ */
+export function pressVolumeKey(input, volumeKey) {
+    const settings = _mediaKeySettings();
+    if (!settings)
+        return;
+
+    const step = Math.min(VOLUME_STEP_RANGE[1], Math.max(VOLUME_STEP_RANGE[0], Math.round(volumeKey.step) || 0));
+    if (step > 0 && settings.get_int('volume-step') !== step) {
+        if (_savedVolumeStep === null)
+            _savedVolumeStep = settings.get_int('volume-step');
+        settings.set_int('volume-step', step);
+        Gio.Settings.sync();
+    }
+
+    input.pressKeys(volumeKey.up ? KEY_AUDIO_RAISE_VOLUME : KEY_AUDIO_LOWER_VOLUME, 0);
+
+    if (_savedVolumeStep !== null) {
+        if (_restoreStepId > 0)
+            GLib.Source.remove(_restoreStepId);
+
+        _restoreStepId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, VOLUME_STEP_RESTORE_SECONDS, () => {
+            _restoreStepId = 0;
+            settings.set_int('volume-step', _savedVolumeStep);
+            _savedVolumeStep = null;
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+}
+
 const MIN_BACKOFF = 1;
 const MAX_BACKOFF = 30;
 

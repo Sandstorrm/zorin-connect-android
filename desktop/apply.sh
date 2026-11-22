@@ -10,7 +10,17 @@ PLUGIN="$EXT/plugins/mousepad.js"
 install -m 0755 "$HERE/zorin-touchpad-helper.py" "$EXT/zorin-touchpad-helper.py"
 install -m 0644 "$HERE/touchpad.js" "$EXT/utils/touchpad.js"
 
-grep -q TouchpadBridge "$PLUGIN" && exit 0
+grep -q "zorin-connect-touchpad patch 2" "$PLUGIN" && exit 0
+
+if grep -q TouchpadBridge "$PLUGIN"; then
+    # patched by an older version of this support: start again from the saved original
+    if [ -f "$PLUGIN.zc-orig" ] && ! grep -q TouchpadBridge "$PLUGIN.zc-orig"; then
+        cp -a "$PLUGIN.zc-orig" "$PLUGIN"
+    else
+        echo "zorin-connect-touchpad: mousepad.js has an old patch and no original to restore" >&2
+        exit 1
+    fi
+fi
 
 cp -a "$PLUGIN" "$PLUGIN.zc-orig"
 python3 "$HERE/patch_mousepad.py" "$PLUGIN"

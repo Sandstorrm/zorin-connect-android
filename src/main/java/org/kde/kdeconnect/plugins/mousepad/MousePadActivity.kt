@@ -19,6 +19,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.GestureDetector
 import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
 import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
@@ -27,6 +28,7 @@ import android.view.ViewGroup.MarginLayoutParams
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.core.content.ContextCompat
 import androidx.core.content.getSystemService
 import androidx.core.view.OnApplyWindowInsetsListener
@@ -39,6 +41,8 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import org.kde.kdeconnect.KdeConnect
 import org.kde.kdeconnect.base.BaseActivity
 import org.kde.kdeconnect.helpers.DeviceHelper
+import org.kde.kdeconnect.plugins.systemvolume.SystemVolumePlugin
+import org.kde.kdeconnect.ui.MainActivity
 import org.kde.kdeconnect.ui.PluginSettingsActivity
 import com.zorinos.zorin_connect.R
 import com.zorinos.zorin_connect.databinding.ActivityMousepadBinding
@@ -80,6 +84,8 @@ class MousePadActivity :
     private var rawTouchMode: Boolean = false
     private var touchSeq: Long = 0L
     private var touchActive: Boolean = false
+    private var volumeToast: Toast? = null
+    private var lastVolumeStepMs = 0L
     private val handler = Handler(Looper.getMainLooper())
     private var driverDialogShown: Boolean = false
 
@@ -154,6 +160,9 @@ class MousePadActivity :
         super.onCreate(savedInstanceState)
 
         setSupportActionBar(binding.toolbarLayout.toolbar)
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() = leaveTouchpad()
+        })
         requireNotNull(supportActionBar).setDisplayHomeAsUpEnabled(true)
         supportActionBar?.setDisplayShowHomeEnabled(true)
         binding.mouseClickLeft.setOnClickListener { sendLeftClick() }
@@ -199,6 +208,10 @@ class MousePadActivity :
 
         invalidateOptionsMenu()
         if (useRawTouch()) sendEmptyTouchFrame()
+        // Learn the computer's outputs now so the first volume key press takes effect immediately.
+        if (isVolumeKeyForComputer(KeyEvent.KEYCODE_VOLUME_UP)) {
+            KdeConnect.getInstance().getDevicePlugin<SystemVolumePlugin>(deviceId)?.changeVolume(0)
+        }
         // The computer announces raw touch support shortly after connecting, so look again a moment later.
         handler.postDelayed({ maybeOfferDriverInstall() }, DriverCheckDelayMs)
 
@@ -852,6 +865,18 @@ class MousePadActivity :
         }
         touchActive = fingers.isNotEmpty()
         plugin.sendTouchFrame(++touchSeq, event.eventTime, view.width * xMm, view.height * yMm, fingers)
+
+        // The link can be re-established while we are sending (the computer re-announces itself), which
+        // drops frames. Repeat the all-fingers-up frame so a lost one cannot leave a finger stuck down.
+        handler.removeCallbacks(repeatAllUp)
+        if (!touchActive) {
+            handler.postDelayed(repeatAllUp, AllUpRepeatFirstMs)
+            handler.postDelayed(repeatAllUp, AllUpRepeatSecondMs)
+        }
+    }
+
+    private val repeatAllUp = Runnable {
+        if (!touchActive && useRawTouch()) sendEmptyTouchFrame()
     }
 
     /** Lifts every finger on the computer, so none stays stuck down when the touch stream stops. */
@@ -882,12 +907,66 @@ class MousePadActivity :
         return true
     }
 
+    /**
+     * The phone's volume keys change the computer's volume while this screen is open, instead of the phone's.
+     * Holding a key keeps stepping, at most once every [VolumeRepeatMs].
+     */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (isVolumeKeyForComputer(keyCode)) {
+            val now = android.os.SystemClock.uptimeMillis()
+            if (event.repeatCount == 0 || now - lastVolumeStepMs >= VolumeRepeatMs) {
+                lastVolumeStepMs = now
+                val step = prefs.getString(getString(R.string.mousepad_volume_step_pref), null)?.toIntOrNull() ?: DefaultVolumeStepPercent
+                val up = keyCode == KeyEvent.KEYCODE_VOLUME_UP
+                val mousepad = KdeConnect.getInstance().getDevicePlugin<MousePadPlugin>(deviceId)
+                if (mousepad?.supportsVolumeKeys == true) {
+                    // The computer presses its own volume key and shows its volume slider
+                    mousepad.sendVolumeKey(up, step)
+                } else {
+                    val plugin = KdeConnect.getInstance().getDevicePlugin<SystemVolumePlugin>(deviceId)
+                    val percent = plugin?.changeVolume(if (up) step else -step)
+                    if (percent != null) {
+                        volumeToast?.cancel()
+                        volumeToast = Toast.makeText(this, getString(R.string.mousepad_volume_toast, percent), Toast.LENGTH_SHORT).also { it.show() }
+                    }
+                }
+            }
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (isVolumeKeyForComputer(keyCode)) return true
+        return super.onKeyUp(keyCode, event)
+    }
+
+    private fun isVolumeKeyForComputer(keyCode: Int): Boolean {
+        if (keyCode != KeyEvent.KEYCODE_VOLUME_UP && keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) return false
+        if (!::prefs.isInitialized || !prefs.getBoolean(getString(R.string.mousepad_volume_keys_pref), true)) return false
+        return KdeConnect.getInstance().getDevicePlugin<MousePadPlugin>(deviceId)?.supportsVolumeKeys == true ||
+            KdeConnect.getInstance().getDevicePlugin<SystemVolumePlugin>(deviceId) != null
+    }
+
+    /** Back always returns to the app's device page, even when this screen is the only one left in the task. */
+    private fun leaveTouchpad() {
+        hideKeyboard()
+        if (isTaskRoot) {
+            startActivity(Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_DEVICE_ID, deviceId))
+        }
+        finish()
+    }
+
     companion object {
         const val EXTRA_DEVICE_ID = "deviceId"
 
         private const val MinDistanceToSendScroll = 2.5f // touch gesture scroll
         private const val DirectionLockRatio = 0.5f
         private const val StandardDpi = 240.0f // = hdpi
+        private const val DefaultVolumeStepPercent = 10
+        private const val VolumeRepeatMs = 200L // a held volume key steps at this pace
+        private const val AllUpRepeatFirstMs = 150L // repeats of the final all-fingers-up frame
+        private const val AllUpRepeatSecondMs = 600L
         private const val DriverCheckDelayMs = 1000L // time for the computer to announce raw touch support
         private const val TerminalStartDelayMs = 2500L // time for the terminal to open before typing
         private const val EnterDelayMs = 400L // let the typed text land before pressing Enter

@@ -57,6 +57,17 @@ GNOME can switch every touchpad off (`org.gnome.desktop.peripherals.touchpad sen
 silences the phone's virtual touchpad. If the script finds it disabled it sets it to `enabled` and remembers the old
 value in `~/.local/state/zorin-connect-touchpad/send-events-before` so the uninstall can put it back.
 
+## Volume keys
+
+On the touchpad screen the phone's volume keys change the computer's volume (step set in the app, default 10%).
+If the daemon announces `volumeKeys: true` (GNOME with its media keys daemon), the phone sends
+`{"volumeKey": {"up": true, "step": 10}}`; the patched `mousepad.js` sets the media-keys `volume-step` (GNOME allows
+1-20), presses XF86AudioRaise/LowerVolume through the daemon's virtual keyboard and puts the step back 2 s after the
+last press. GNOME then changes the volume itself and shows its on-screen slider (the shell's `ShowOSD` cannot be
+called from outside). Without `volumeKeys` the phone changes the default sink through the `systemvolume` plugin
+instead, with no slider on the computer. `apply.sh` replaces an older patch (marker `zorin-connect-touchpad patch N`)
+using the saved `mousepad.js.zc-orig`.
+
 ## Uninstall
 
 The toolbar menu of *Remote input* has **Remove touchpad drivers**. It makes the app type

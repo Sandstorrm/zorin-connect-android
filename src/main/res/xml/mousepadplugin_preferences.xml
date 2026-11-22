@@ -105,6 +105,23 @@ SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted
         android:summary="@string/mousepad_fullscreen_landscape_summary" />
 
     <SwitchPreference
+        android:id="@+id/mousepad_volume_keys_pref"
+        android:defaultValue="true"
+        android:key="@string/mousepad_volume_keys_pref"
+        android:title="@string/mousepad_volume_keys_title"
+        android:summary="@string/mousepad_volume_keys_summary" />
+
+    <ListPreference
+        android:id="@+id/mousepad_volume_step_pref"
+        android:defaultValue="10"
+        android:dependency="@string/mousepad_volume_keys_pref"
+        android:entries="@array/mousepad_volume_step_entries"
+        android:entryValues="@array/mousepad_volume_step_values"
+        android:key="@string/mousepad_volume_step_pref"
+        android:summary="%s"
+        android:title="@string/mousepad_volume_step_title" />
+
+    <SwitchPreference
         android:id="@+id/mousepad_raw_touch_pref"
         android:defaultValue="true"
         android:key="@string/mousepad_raw_touch_pref"

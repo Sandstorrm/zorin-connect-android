@@ -28,9 +28,14 @@ class MousePadPlugin : Plugin() {
     var supportsRawTouch: Boolean = false
         private set
 
+    /** True when the computer can press its own volume keys, which shows its on-screen volume slider. */
+    var supportsVolumeKeys: Boolean = false
+        private set
+
     override fun onPacketReceived(np: NetworkPacket): Boolean {
         this.isKeyboardEnabled = np.getBoolean("state", true)
         this.supportsRawTouch = np.getBoolean("rawTouch", false)
+        this.supportsVolumeKeys = np.getBoolean("volumeKeys", false)
         return true
     }
 
@@ -159,6 +164,13 @@ class MousePadPlugin : Plugin() {
         )
         val np = NetworkPacket(PACKET_TYPE_MOUSEPAD_REQUEST)
         np["touch"] = touch
+        sendPacket(np)
+    }
+
+    /** Presses the computer's volume up/down key; [stepPercent] is how much one press changes the volume. */
+    fun sendVolumeKey(up: Boolean, stepPercent: Int) {
+        val np = NetworkPacket(PACKET_TYPE_MOUSEPAD_REQUEST)
+        np["volumeKey"] = JsonObject(mapOf("up" to JsonPrimitive(up), "step" to JsonPrimitive(stepPercent)))
         sendPacket(np)
     }
 

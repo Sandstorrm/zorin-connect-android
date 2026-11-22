@@ -99,6 +99,43 @@ class LanLink(
         }
     }
 
+    /**
+     * Writes to the current socket. [reset] can swap the socket (and close the old one) while we are
+     * about to write, e.g. when the computer re-announces itself, so a failure on an old socket is retried
+     * once on the new one. Only a socket that is still the current one is closed when it fails: closing
+     * "the current socket" blindly would kill the fresh connection and drop the whole device link.
+     */
+    @WorkerThread
+    private fun writeBody(data: ByteArray) {
+        var current = socket
+        try {
+            writeTo(current, data)
+        } catch (e: Exception) {
+            val replacement = socket
+            if (replacement === current) {
+                Log.i(LOG_TAG, "Disconnect socket: ${current.hashCode()}")
+                current.closeSafe() // main socket is broken, disconnect
+                throw e
+            }
+            current = replacement
+            try {
+                writeTo(current, data)
+            } catch (e2: Exception) {
+                if (current === socket) {
+                    Log.i(LOG_TAG, "Disconnect socket: ${current.hashCode()}")
+                    current.closeSafe()
+                }
+                throw e2
+            }
+        }
+    }
+
+    private fun writeTo(target: SSLSocket, data: ByteArray) {
+        val writer: OutputStream = target.outputStream
+        writer.write(data)
+        writer.flush()
+    }
+
     @WorkerThread
     override fun sendPacket(
         np: NetworkPacket,
@@ -120,11 +157,8 @@ class LanLink(
 
             // Send body of the network packet
             try {
-                val writer: OutputStream = socket.outputStream
-                writer.write(np.serialize().toByteArray(Charsets.UTF_8))
-                writer.flush()
+                writeBody(np.serialize().toByteArray(Charsets.UTF_8))
             } catch (e: Exception) {
-                disconnect() // main socket is broken, disconnect
                 server?.closeSafe()
                 throw e
             }

@@ -8,6 +8,7 @@ package org.kde.kdeconnect.plugins.systemvolume
 import android.util.Log
 import kotlinx.serialization.SerializationException
 import org.kde.kdeconnect.NetworkPacket
+import org.kde.kdeconnect.helpers.calculateNewVolume
 import org.kde.kdeconnect.plugins.Plugin
 import org.kde.kdeconnect.plugins.PluginFactory.LoadablePlugin
 import com.zorinos.zorin_connect.R
@@ -21,6 +22,9 @@ class SystemVolumePlugin : Plugin() {
 
     private val sinkMap: ConcurrentHashMap<String, Sink> = ConcurrentHashMap()
     private val listeners: MutableList<SinkListener> = mutableListOf()
+
+    /** Volume change asked for before the computer's outputs were known; applied when they arrive. */
+    @Volatile private var pendingStepPercent = 0
 
     override val displayName: String
         get() = context.resources.getString(R.string.pref_plugin_systemvolume)
@@ -47,6 +51,12 @@ class SystemVolumePlugin : Plugin() {
                     l.sinksChanged()
                 }
             }
+
+            val pending = pendingStepPercent
+            if (pending != 0) {
+                pendingStepPercent = 0
+                changeVolume(pending)
+            }
         } else {
             val name = np.getString("name")
             val sink = sinkMap[name]
@@ -63,6 +73,33 @@ class SystemVolumePlugin : Plugin() {
             }
         }
         return true
+    }
+
+    /**
+     * Changes the computer's output volume by [stepPercent] of its range (negative lowers it).
+     * Uses the default output, or the only/first one when the computer does not say which is the default.
+     * Returns the new volume in percent, or null when the computer's outputs are not known yet; the change
+     * is then applied as soon as they arrive.
+     */
+    fun changeVolume(stepPercent: Int): Int? {
+        val sink = getDefaultSink(this) ?: sinkMap.values.firstOrNull()
+        if (sink == null || sink.maxVolume <= 0) {
+            pendingStepPercent += stepPercent
+            requestSinks()
+            return null
+        }
+        val newVolume = calculateNewVolume(sink.volume, sink.maxVolume, stepPercent)
+        if (newVolume != sink.volume) {
+            sendVolume(sink.name, newVolume)
+            sink.setVolume(newVolume) // do not wait for the computer's echo, so quick presses add up
+        }
+        return (newVolume * 100.0 / sink.maxVolume).toInt()
+    }
+
+    private fun requestSinks() {
+        val np = NetworkPacket(PACKET_TYPE_SYSTEMVOLUME_REQUEST)
+        np["requestSinks"] = true
+        device.sendPacket(np)
     }
 
     internal fun sendVolume(name: String, volume: Int) {

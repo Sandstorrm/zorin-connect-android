@@ -14,9 +14,14 @@ import sys
 
 path = sys.argv[1]
 src = open(path).read()
-if 'TouchpadBridge' in src:
+MARKER = 'zorin-connect-touchpad patch 2'
+if MARKER in src:
     print('already patched')
     sys.exit(0)
+
+if 'TouchpadBridge' in src:
+    sys.stderr.write('patch_mousepad: patched by an older version; start from the original mousepad.js\n')
+    sys.exit(1)
 
 if not re.search(r'^import ', src, re.M):
     sys.stderr.write('patch_mousepad: this Zorin Connect is too old (legacy imports, GNOME 43 or older)\n')
@@ -37,7 +42,8 @@ def insert(pattern, text, label, after=True, flags=0):
 
 
 insert(r"import \* as Components from '\.\./components/index\.js';\n",
-       "import TouchpadBridge, {isAvailable as touchpadAvailable} from '../utils/touchpad.js';\n",
+       f"// {MARKER}\n"
+       "import TouchpadBridge, {isAvailable as touchpadAvailable, pressVolumeKey, volumeKeysAvailable} from '../utils/touchpad.js';\n",
        'components import')
 
 insert(r"_handleInput\(input\) \{.*?switch \(true\) \{\n",
@@ -47,6 +53,11 @@ insert(r"_handleInput\(input\) \{.*?switch \(true\) \{\n",
        "                    this._touchpad = new TouchpadBridge();\n"
        "\n"
        "                this._touchpad.sendFrame(input.touch);\n"
+       "                break;\n"
+       "\n"
+       "            // Volume keys from the phone: GNOME changes the volume and shows its slider\n"
+       "            case input.hasOwnProperty('volumeKey'):\n"
+       "                pressVolumeKey(this._input, input.volumeKey);\n"
        "                break;\n"
        "\n",
        '_handleInput switch', flags=re.S)
@@ -60,7 +71,8 @@ insert(r"\n        this\.settings\.disconnect\(this\._shareControlChangedId\);\n
        'destroy()', after=False)
 
 insert(r"    _sendState\(\) \{.*?state: this\.settings\.get_boolean\('share-control'\),\n",
-       "                rawTouch: touchpadAvailable(),\n",
+       "                rawTouch: touchpadAvailable(),\n"
+       "                volumeKeys: volumeKeysAvailable(),\n",
        '_sendState body', flags=re.S)
 
 if missing:
