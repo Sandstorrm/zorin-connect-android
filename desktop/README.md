@@ -8,7 +8,7 @@ touchpad through uinput, so GNOME/libinput does scrolling, taps and 3-finger ges
           -> zorin-touchpad-helper.py (python-evdev UInput) -> libinput -> GNOME
 
 Frame: `{"touch": {"seq": 12, "t": <phone ms>, "w": mm, "h": mm, "p": [[pointerId, x_mm, y_mm], ...]}}`.
-An empty `p` means every finger is up. The daemon announces support with `rawTouch: true` in its
+An empty `p` means every finger is up. The virtual pad is sized from `w`/`h` plus a 25 mm border, and recreated when they change. The daemon announces support with `rawTouch: true` in its
 `kdeconnect.mousepad.keyboardstate` packet; without it the app uses its classic gestures.
 
 ## Install (Zorin Connect 74.1.2)

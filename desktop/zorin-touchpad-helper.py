@@ -16,10 +16,13 @@ import time
 
 from evdev import AbsInfo, UInput, ecodes as e
 
-# The virtual pad is a fixed square so the phone can rotate without recreating the device.
-PAD_MM = 170
+# The virtual pad is the size of the phone's screen (the frame's "w" and "h") plus a border,
+# because libinput treats touches starting near a pad edge as palms.
+MARGIN_MM = 25
+DEFAULT_SCREEN_MM = (350, 350)  # until a frame reports a usable size
+SCREEN_MM_RANGE = (30, 1000)
+SETTLE = 0.5            # time for libinput to pick up a recreated device
 UNITS_PER_MM = 30
-PAD_MAX = PAD_MM * UNITS_PER_MM
 MAX_SLOTS = 5
 
 PLAYOUT_DELAY = 0.030   # seconds of buffering added on top of the estimated network delay
@@ -30,17 +33,28 @@ TOOL_BUTTONS = [None, e.BTN_TOOL_FINGER, e.BTN_TOOL_DOUBLETAP, e.BTN_TOOL_TRIPLE
                 e.BTN_TOOL_QUADTAP, e.BTN_TOOL_QUINTTAP]
 
 
-def create_device():
-    pos = AbsInfo(0, 0, PAD_MAX, 0, 0, UNITS_PER_MM)
+def screen_size(touch):
+    """The phone's screen size in whole mm, or None if the frame has no usable one."""
+    try:
+        size = (round(float(touch['w'])), round(float(touch['h'])))
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+    low, high = SCREEN_MM_RANGE
+    return size if all(low <= v <= high for v in size) else None
+
+
+def create_device(max_x, max_y):
+    pos_x = AbsInfo(0, 0, max_x, 0, 0, UNITS_PER_MM)
+    pos_y = AbsInfo(0, 0, max_y, 0, 0, UNITS_PER_MM)
     caps = {
         e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT, e.BTN_TOUCH] + TOOL_BUTTONS[1:],
         e.EV_ABS: [
-            (e.ABS_X, pos),
-            (e.ABS_Y, pos),
+            (e.ABS_X, pos_x),
+            (e.ABS_Y, pos_y),
             (e.ABS_MT_SLOT, AbsInfo(0, 0, MAX_SLOTS - 1, 0, 0, 0)),
             (e.ABS_MT_TRACKING_ID, AbsInfo(0, 0, 65535, 0, 0, 0)),
-            (e.ABS_MT_POSITION_X, pos),
-            (e.ABS_MT_POSITION_Y, pos),
+            (e.ABS_MT_POSITION_X, pos_x),
+            (e.ABS_MT_POSITION_Y, pos_y),
         ],
     }
     return UInput(caps, name='Zorin Connect Touchpad', vendor=0x1209, product=0x7a01,
@@ -48,22 +62,24 @@ def create_device():
 
 
 class Pad:
-    def __init__(self):
-        self.dev = create_device()
+    def __init__(self, size):
+        self.size = size         # screen (width, height) in mm
+        self.max_x, self.max_y = (int((v + 2 * MARGIN_MM) * UNITS_PER_MM) for v in size)
+        self.dev = create_device(self.max_x, self.max_y)
         self.slots = {}          # slot -> [pointerId, x, y, trackingId]
         self.next_tracking_id = 0
         self.tool_count = 0
         self.first = None        # (x, y) last reported through ABS_X/ABS_Y
 
     @staticmethod
-    def _units(mm):
-        return max(0, min(PAD_MAX, int(round(mm * UNITS_PER_MM))))
+    def _units(mm, maximum):
+        return max(0, min(maximum, int(round((mm + MARGIN_MM) * UNITS_PER_MM))))
 
     def apply(self, fingers):
         d = self.dev
         wanted = {}
         for pid, x, y in fingers[:MAX_SLOTS]:
-            wanted[int(pid)] = (self._units(x), self._units(y))
+            wanted[int(pid)] = (self._units(x, self.max_x), self._units(y, self.max_y))
 
         for slot, (pid, _, _, _) in list(self.slots.items()):
             if pid not in wanted:
@@ -132,7 +148,7 @@ def reader(frames):
 
 def main():
     try:
-        pad = Pad()
+        pad = Pad(DEFAULT_SCREEN_MM)
     except Exception as err:  # UInputError is not an OSError
         sys.stderr.write(f'zorin-touchpad-helper: cannot create uinput device: {err}\n')
         return 1
@@ -166,6 +182,13 @@ def main():
             offset = arrival - phone_t
             base = offset if (base is None or fresh) else min(base, offset) + 0.00005
             due = phone_t + base + PLAYOUT_DELAY
+
+            # A uinput device cannot be resized: replace it when the phone rotates or changes.
+            size = screen_size(touch)
+            if size and size != pad.size:
+                pad.close()
+                pad = Pad(size)
+                time.sleep(SETTLE)
 
             # Never skip frames to catch up: libinput reads the skipped distance as a jump
             # ("touch jump detected") and discards the touch. Late frames are applied at once.
